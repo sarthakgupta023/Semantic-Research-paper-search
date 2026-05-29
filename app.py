@@ -1,97 +1,153 @@
 import os
 import pickle
+from typing import Dict, List
 
 import faiss
-import numpy as np
-import pandas as pd
+import streamlit as st
 from sentence_transformers import SentenceTransformer
 
 
-DATA_PATH = "data/papers.csv"
-INDEX_DIR = "index"
-INDEX_PATH = os.path.join(INDEX_DIR, "papers.index")
-METADATA_PATH = os.path.join(INDEX_DIR, "metadata.pkl")
+INDEX_PATH = "index/papers.index"
+METADATA_PATH = "index/metadata.pkl"
+EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 
 
-def load_papers(path: str) -> pd.DataFrame:
+@st.cache_resource
+def load_embedding_model() -> SentenceTransformer:
     """
-    Loads the research paper dataset from CSV and validates required columns.
+    Loads the Sentence Transformer model once and reuses it across Streamlit reruns.
     """
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"Dataset not found at {path}")
-
-    df = pd.read_csv(path)
-
-    required_columns = {"title", "abstract", "url", "category"}
-    missing_columns = required_columns - set(df.columns)
-
-    if missing_columns:
-        raise ValueError(f"Missing columns in CSV: {missing_columns}")
-
-    df = df.dropna(subset=["title", "abstract"]).reset_index(drop=True)
-
-    df["search_text"] = df["title"] + ". " + df["abstract"]
-
-    return df
+    return SentenceTransformer(EMBEDDING_MODEL_NAME)
 
 
-def generate_embeddings(texts: list[str]) -> np.ndarray:
+@st.cache_resource
+def load_faiss_index():
     """
-    Converts paper text into dense vector embeddings using Sentence Transformers.
+    Loads the saved FAISS index from disk.
     """
-    model = SentenceTransformer("all-MiniLM-L6-v2")
+    if not os.path.exists(INDEX_PATH):
+        raise FileNotFoundError("FAISS index not found. Run: python build_index.py")
 
-    embeddings = model.encode(
-        texts,
+    return faiss.read_index(INDEX_PATH)
+
+
+@st.cache_data
+def load_metadata() -> List[Dict]:
+    """
+    Loads saved paper metadata from disk.
+    """
+    if not os.path.exists(METADATA_PATH):
+        raise FileNotFoundError("Metadata file not found. Run: python build_index.py")
+
+    with open(METADATA_PATH, "rb") as file:
+        metadata = pickle.load(file)
+
+    return metadata
+
+
+def retrieve_papers(query: str, top_k: int) -> List[Dict]:
+    """
+    Converts the user query into an embedding and retrieves top-k similar papers.
+    """
+    model = load_embedding_model()
+    index = load_faiss_index()
+    metadata = load_metadata()
+
+    query_embedding = model.encode(
+        [query],
         convert_to_numpy=True,
-        show_progress_bar=True,
         normalize_embeddings=True
-    )
+    ).astype("float32")
 
-    return embeddings.astype("float32")
+    scores, indices = index.search(query_embedding, top_k)
+
+    results = []
+
+    for score, paper_index in zip(scores[0], indices[0]):
+        if paper_index == -1:
+            continue
+
+        paper = metadata[paper_index].copy()
+        paper["score"] = float(score)
+        results.append(paper)
+
+    return results
 
 
-def build_faiss_index(embeddings: np.ndarray) -> faiss.IndexFlatIP:
+def generate_basic_overview(paper: Dict) -> str:
     """
-    Builds a FAISS index for fast similarity search.
+    Generates a simple non-LLM overview from the paper abstract.
     """
-    dimension = embeddings.shape[1]
+    return f"""
+**Problem / Topic:** {paper["title"]}
 
-    index = faiss.IndexFlatIP(dimension)
-    index.add(embeddings)
+**Key Idea:** {paper["abstract"][:350]}...
 
-    return index
+**Category:** {paper["category"]}
 
-
-def save_index_and_metadata(index: faiss.IndexFlatIP, metadata: list[dict]) -> None:
-    """
-    Saves FAISS index and paper metadata to disk.
-    """
-    os.makedirs(INDEX_DIR, exist_ok=True)
-
-    faiss.write_index(index, INDEX_PATH)
-
-    with open(METADATA_PATH, "wb") as file:
-        pickle.dump(metadata, file)
+**Limitation:** This overview is generated from the title and abstract only, not from the full paper.
+"""
 
 
 def main():
-    print("Loading papers from CSV...")
-    df = load_papers(DATA_PATH)
+    st.set_page_config(
+        page_title="Semantic Research Paper Search",
+        page_icon="🔎",
+        layout="wide"
+    )
 
-    print("Generating embeddings...")
-    embeddings = generate_embeddings(df["search_text"].tolist())
+    st.title("Semantic Research Paper Search")
+    st.write(
+        "Retrieve relevant research papers from natural-language queries using embeddings and vector similarity."
+    )
 
-    print("Building FAISS index...")
-    index = build_faiss_index(embeddings)
+    query = st.text_input(
+        "Enter your research query",
+        placeholder="Example: retrieval augmented generation for question answering"
+    )
 
-    print("Saving index and metadata...")
-    metadata = df[["title", "abstract", "url", "category"]].to_dict(orient="records")
-    save_index_and_metadata(index, metadata)
+    col1, col2 = st.columns([1, 1])
 
-    print(f"Done. Indexed {len(metadata)} papers.")
-    print(f"FAISS index saved at: {INDEX_PATH}")
-    print(f"Metadata saved at: {METADATA_PATH}")
+    with col1:
+        top_k = st.slider(
+            "Number of results",
+            min_value=1,
+            max_value=10,
+            value=5
+        )
+
+    with col2:
+        show_overview = st.checkbox(
+            "Show generated overview",
+            value=True
+        )
+
+    if st.button("Search"):
+        if not query.strip():
+            st.warning("Please enter a query.")
+            return
+
+        with st.spinner("Searching relevant papers..."):
+            results = retrieve_papers(query, top_k)
+
+        if not results:
+            st.warning("No results found.")
+            return
+
+        st.subheader("Top Matching Papers")
+
+        for rank, paper in enumerate(results, start=1):
+            st.markdown(f"### {rank}. {paper['title']}")
+            st.write(f"**Category:** {paper['category']}")
+            st.write(f"**Similarity Score:** {paper['score']:.4f}")
+            st.write(paper["abstract"])
+            st.markdown(f"[Read Paper]({paper['url']})")
+
+            if show_overview:
+                with st.expander("Generated Overview"):
+                    st.markdown(generate_basic_overview(paper))
+
+            st.divider()
 
 
 if __name__ == "__main__":
