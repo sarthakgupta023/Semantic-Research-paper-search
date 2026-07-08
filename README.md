@@ -1,4 +1,5 @@
 # Semantic Research Paper Search
+**Note: The live deployment has expired due to free-tier hosting limits. You can view a full project demo (screenshots/walkthrough) here: [Demo Link] https://portfolio-jade-nine-46.vercel.app/works/research-search**
 
 A semantic search tool that retrieves relevant research papers from natural-language queries using embeddings and vector similarity.
 
