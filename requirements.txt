@@ -1,8 +1,0 @@
-streamlit
-pandas
-numpy
-sentence-transformers
-faiss-cpu
-scikit-learn
-python-dotenv
-openai
