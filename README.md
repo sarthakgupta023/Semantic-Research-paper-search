@@ -26,7 +26,7 @@ The AI finds the relevant code snippets and gives you a clear explanation with e
 ## Tech Stack
 
 - **Frontend:** React (Vite)
-- **Backend:** FastAPI (Python)
+- **Backend:** Node.js (Express)
 - **Vector Database:** Qdrant
 - **AI Engine:** OpenAI (GPT & Embeddings)
 - **Containerization:** Docker & Docker Compose
